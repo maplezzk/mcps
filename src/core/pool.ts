@@ -1,5 +1,29 @@
 import { McpClientService } from './client.js';
 import { configManager } from './config.js';
+import { DEFAULT_CONNECTION_TIMEOUT_MS, DEFAULT_INIT_CONCURRENCY } from './constants.js';
+
+function parsePositiveIntEnv(raw: string | undefined, fallback: number): number {
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  const concurrency = Math.max(1, Math.min(limit, items.length));
+  let index = 0;
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (index < items.length) {
+        const current = items[index++];
+        await worker(current);
+      }
+    }),
+  );
+}
 
 export class ConnectionPool {
   private clients: Map<string, McpClientService> = new Map();
@@ -72,19 +96,21 @@ export class ConnectionPool {
     if (verbose) {
       console.log('closeAll() called');
     }
-    const closing = new Map([...this.connectingClients, ...this.clients]);
+    const closing = [...new Map([...this.connectingClients, ...this.clients]).entries()];
     this.clients.clear();
     this.connectingClients.clear();
     this.pending.clear();
     this.failures.clear();
-    for (const [name, client] of closing) {
-      console.log(`Closing connection to ${name}...`);
-      try {
-        await client.close();
-      } catch (e) {
-        console.error(`Error closing ${name}:`, e);
-      }
-    }
+    await Promise.allSettled(
+      closing.map(async ([name, client]) => {
+        console.log(`Closing connection to ${name}...`);
+        try {
+          await client.close();
+        } catch (e) {
+          console.error(`Error closing ${name}:`, e);
+        }
+      }),
+    );
     if (verbose) {
       console.log('Connection pools cleared');
     }
@@ -97,9 +123,12 @@ export class ConnectionPool {
 
     const verbose = process.env.MCPS_VERBOSE === 'true';
 
-    // 获取连接超时时间（从环境变量或默认 20 秒）
-    const configuredTimeout = Number(process.env.MCPS_CONNECTION_TIMEOUT ?? 20000);
-    const connectionTimeout = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 20000;
+    // 获取连接超时时间（从环境变量或默认值）
+    const configuredTimeout = Number(process.env.MCPS_CONNECTION_TIMEOUT ?? DEFAULT_CONNECTION_TIMEOUT_MS);
+    const connectionTimeout = Number.isFinite(configuredTimeout) && configuredTimeout > 0
+      ? configuredTimeout
+      : DEFAULT_CONNECTION_TIMEOUT_MS;
+    const initConcurrency = parsePositiveIntEnv(process.env.MCPS_INIT_CONCURRENCY, DEFAULT_INIT_CONCURRENCY);
 
     // 过滤掉 disabled 的服务器
     const enabledServers = servers.filter(server => {
@@ -110,52 +139,66 @@ export class ConnectionPool {
       return !disabled;
     });
 
-    if (enabledServers.length === 0) {
-      console.log('No enabled servers to initialize.');
+    const eagerServers = enabledServers.filter(server => {
+      const lazy = server.lifecycle === 'lazy';
+      if (verbose && lazy) {
+        console.log(`Deferring lazy server: ${server.name}`);
+      }
+      return !lazy;
+    });
+    const lazyCount = enabledServers.length - eagerServers.length;
+
+    if (eagerServers.length === 0) {
+      console.log(
+        lazyCount > 0
+          ? `Deferred ${lazyCount} lazy server(s); no eager servers to initialize.`
+          : 'No enabled servers to initialize.',
+      );
       this.initializing = false;
       this.initialized = true;
       return;
     }
 
-    console.log(`Connecting to ${enabledServers.length} server(s)...`);
+    console.log(
+      lazyCount > 0
+        ? `Connecting to ${eagerServers.length} eager server(s) (${lazyCount} lazy deferred, concurrency=${Math.min(initConcurrency, eagerServers.length)})...`
+        : `Connecting to ${eagerServers.length} server(s) (concurrency=${Math.min(initConcurrency, eagerServers.length)})...`,
+    );
     const results: { name: string; success: boolean; error?: string }[] = [];
 
-    for (const server of enabledServers) {
-        process.stdout.write(`- ${server.name}... `);
-        try {
-            await this.getClient(server.name, { timeoutMs: connectionTimeout });
-            results.push({ name: server.name, success: true });
-            console.log('Connected ✓');
-        } catch (error: any) {
-            // Extract clean error message
-            let errorMsg = 'Unknown error';
-            if (error?.message) {
-                // For spawn errors, the message usually contains the essential info
-                errorMsg = error.message;
-            } else if (typeof error === 'string') {
-                errorMsg = error;
-            } else if (error) {
-                errorMsg = String(error);
-            }
-
-            results.push({ name: server.name, success: false, error: errorMsg });
-            console.log('Failed ✗');
-            if (verbose) {
-                console.error(`Error: ${errorMsg}`);
-            }
+    await runWithConcurrency(eagerServers, initConcurrency, async server => {
+      try {
+        await this.getClient(server.name, { timeoutMs: connectionTimeout });
+        results.push({ name: server.name, success: true });
+        console.log(`- ${server.name}... Connected ✓`);
+      } catch (error: any) {
+        let errorMsg = 'Unknown error';
+        if (error?.message) {
+          errorMsg = error.message;
+        } else if (typeof error === 'string') {
+          errorMsg = error;
+        } else if (error) {
+          errorMsg = String(error);
         }
-    }
+
+        results.push({ name: server.name, success: false, error: errorMsg });
+        console.log(`- ${server.name}... Failed ✗`);
+        if (verbose) {
+          console.error(`Error (${server.name}): ${errorMsg}`);
+        }
+      }
+    });
 
     // Print summary
     const successCount = results.filter(r => r.success).length;
     const failed = results.filter(r => !r.success);
-    console.log(`Connected: ${successCount}/${enabledServers.length}`);
+    console.log(`Connected: ${successCount}/${eagerServers.length}`);
 
     if (failed.length > 0) {
-        console.log('Failed connections:');
-        failed.forEach(f => {
-            console.log(`  ✗ ${f.name}: ${f.error}`);
-        });
+      console.log('Failed connections:');
+      failed.forEach(f => {
+        console.log(`  ✗ ${f.name}: ${f.error}`);
+      });
     }
 
     this.initializing = false;
@@ -167,24 +210,30 @@ export class ConnectionPool {
   }
 
   async getActiveConnectionDetails(includeTools = true) {
-    const details = [];
-    for (const [name, client] of this.clients) {
-      let toolsCount = null;
-      let status = 'connected';
+    const active = await Promise.all(
+      [...this.clients.entries()].map(async ([name, client]) => {
+        let toolsCount = null;
+        let status = 'connected';
 
-      if (includeTools) {
-        try {
-          const result = await client.listTools();
-          toolsCount = result.tools.length;
-        } catch {
-          status = 'error';
+        if (includeTools) {
+          try {
+            const result = await client.listTools();
+            toolsCount = result.tools.length;
+          } catch {
+            status = 'error';
+          }
         }
-      }
 
-      details.push({ name, toolsCount, status, ...client.getInfo() });
-    }
-    for (const [name, error] of this.failures) details.push({ name, toolsCount: null, status: 'error', error });
-    return details;
+        return { name, toolsCount, status, ...client.getInfo() };
+      }),
+    );
+    const failed = [...this.failures.entries()].map(([name, error]) => ({
+      name,
+      toolsCount: null,
+      status: 'error',
+      error,
+    }));
+    return [...active, ...failed];
   }
 }
 
