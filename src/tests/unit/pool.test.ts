@@ -68,4 +68,65 @@ describe('connection ownership, failures and races', () => {
     expect(next).not.toBe(original);
     expect(await pool.closeClient('missing')).toBe(false);
   });
+  it('skips lazy servers during initializeAll and connects them on demand', async () => {
+    const eager = { name: 'eager', command: 'node' };
+    const lazy = { name: 'lazy', command: 'node', lifecycle: 'lazy' as const };
+    vi.mocked(configManager.listServers).mockReturnValue([eager, lazy]);
+    vi.mocked(configManager.getServer).mockImplementation(name => (name === 'eager' ? eager : name === 'lazy' ? lazy : undefined));
+
+    await pool.initializeAll();
+    expect(state.connect).toHaveBeenCalledTimes(1);
+    expect(state.connect).toHaveBeenCalledWith(eager, 'eager');
+    expect(pool.getInitStatus()).toEqual({ initializing: false, initialized: true });
+
+    await pool.getClient('lazy');
+    expect(state.connect).toHaveBeenCalledTimes(2);
+    expect(state.connect).toHaveBeenLastCalledWith(lazy, 'lazy');
+  });
+  it('connects eager servers concurrently respecting MCPS_INIT_CONCURRENCY', async () => {
+    vi.stubEnv('MCPS_INIT_CONCURRENCY', '2');
+    const servers = [
+      { name: 'a', command: 'node' },
+      { name: 'b', command: 'node' },
+      { name: 'c', command: 'node' },
+    ];
+    vi.mocked(configManager.listServers).mockReturnValue(servers);
+    vi.mocked(configManager.getServer).mockImplementation(name => servers.find(s => s.name === name));
+
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const resolvers: Array<() => void> = [];
+    state.connect.mockImplementation(() => new Promise<void>(resolve => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      resolvers.push(() => {
+        inFlight -= 1;
+        resolve();
+      });
+    }));
+
+    const initPromise = pool.initializeAll();
+    const waitFor = async (predicate: () => boolean) => {
+      for (let i = 0; i < 20 && !predicate(); i += 1) {
+        await Promise.resolve();
+      }
+    };
+    await waitFor(() => resolvers.length === 2);
+    expect(inFlight).toBe(2);
+    resolvers.shift()!();
+    await waitFor(() => state.connect.mock.calls.length === 3 && resolvers.length === 2);
+    expect(peakInFlight).toBe(2);
+    while (resolvers.length > 0) {
+      resolvers.shift()!();
+      await Promise.resolve();
+    }
+    await initPromise;
+    expect(state.connect).toHaveBeenCalledTimes(3);
+  });
+  it('marks initialized immediately when all enabled servers are lazy', async () => {
+    vi.mocked(configManager.listServers).mockReturnValue([{ name: 'lazy-only', command: 'node', lifecycle: 'lazy' as const }]);
+    await pool.initializeAll();
+    expect(state.connect).not.toHaveBeenCalled();
+    expect(pool.getInitStatus()).toEqual({ initializing: false, initialized: true });
+  });
 });

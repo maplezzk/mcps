@@ -3,6 +3,7 @@ import { z } from 'zod';
 const CommonServerFields = {
   protocolVersion: z.enum(['auto', 'legacy', '2026-07-28']).optional(),
   disabled: z.boolean().optional(),
+  lifecycle: z.enum(['eager', 'lazy']).optional(),
   autoApprove: z.array(z.string()).optional(),
 };
 
