@@ -28,14 +28,36 @@ export type Continuation = { inputResponses?: InputResponses; requestState?: str
 export type ProtocolOperation =
   'info' | 'resources/list' | 'resources/templates/list' | 'resources/read' |
   'prompts/list' | 'prompts/get' | 'completion/complete';
+export type McpClientServiceOptions = { onClose?: (reason?: string) => void };
+
+function parsePositiveIntEnv(raw: string | undefined): number | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
 
 export class McpClientService {
   private client: Client | null = null;
   private transport: StdioClientTransport | SSEClientTransport | StreamableHTTPClientTransport | null = null;
   private serverName = '';
+  private closed = false;
+  private closing = false;
+  private lastError: string | null = null;
+  private readonly onCloseCallback?: (reason?: string) => void;
+
+  constructor(options: McpClientServiceOptions = {}) {
+    this.onCloseCallback = options.onClose;
+  }
+
+  isClosed(): boolean {
+    return this.closed || !this.client;
+  }
 
   async connect(config: ServerConfig, serverName = '') {
     if (config.disabled) throw new Error(`Server "${serverName}" is disabled.`);
+    this.closed = false;
+    this.closing = false;
+    this.lastError = null;
     this.serverName = serverName;
     const serverType = detectServerType(config);
     const configuredVersion = config.protocolVersion ?? 'auto';
@@ -47,11 +69,13 @@ export class McpClientService {
       const env: Record<string, string> = {};
       for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
       for (const [key, value] of Object.entries(stdio.env ?? {})) env[key] = resolveEnvPlaceholders(value);
+      const maxBufferSize = stdio.maxBufferSize ?? parsePositiveIntEnv(process.env.MCPS_STDIO_MAX_BUFFER_SIZE);
       this.transport = new StdioClientTransport({
         command: resolveEnvPlaceholders(stdio.command),
         args: stdio.args?.map(resolveEnvPlaceholders),
         cwd: stdio.cwd ? resolveEnvPlaceholders(stdio.cwd) : undefined,
         env,
+        ...(maxBufferSize !== undefined ? { maxBufferSize } : {}),
       });
     } else if ('url' in config) {
       const http = config as HttpServerConfig;
@@ -92,6 +116,23 @@ export class McpClientService {
     // Legacy servers use an unsolicited request instead of an input_required result.
     // A background CLI daemon cannot collect consent interactively, so explicitly cancel it.
     this.client.setRequestHandler('elicitation/create', async () => ({ action: 'cancel' }));
+    this.client.onerror = (error: Error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      this.lastError = message;
+      console.error(`[mcps] Server "${this.serverName}" transport error: ${message}`);
+    };
+    this.client.onclose = () => {
+      const wasClosing = this.closing;
+      const alreadyClosed = this.closed;
+      this.closed = true;
+      this.client = null;
+      this.transport = null;
+      if (!alreadyClosed && !wasClosing) {
+        const reason = this.lastError ?? 'Connection closed unexpectedly';
+        console.error(`[mcps] Server "${this.serverName}" disconnected: ${reason}`);
+        this.onCloseCallback?.(reason);
+      }
+    };
     try {
       await this.client.connect(this.transport);
     } catch (error) {
@@ -150,12 +191,18 @@ export class McpClientService {
   }
 
   async close() {
+    this.closing = true;
+    this.closed = true;
     const client = this.client;
     const transport = this.transport;
     this.client = null;
     this.transport = null;
-    // The SDK owns and reaps the exact stdio child; avoid matching/killing unrelated PIDs.
-    if (client) await client.close();
-    else if (transport) await transport.close();
+    try {
+      // The SDK owns and reaps the exact stdio child; avoid matching/killing unrelated PIDs.
+      if (client) await client.close();
+      else if (transport) await transport.close();
+    } finally {
+      this.closing = false;
+    }
   }
 }

@@ -14,6 +14,7 @@ export const StdioServerConfigSchema = z.object({
   args: z.array(z.string()).optional(),
   env: z.record(z.string()).optional(),
   cwd: z.string().optional(),
+  maxBufferSize: z.number().int().positive().optional(),
   ...CommonServerFields,
 }).passthrough();
 

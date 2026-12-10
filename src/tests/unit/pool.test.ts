@@ -2,11 +2,16 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const state = vi.hoisted(() => ({ instances: [] as any[], connect: vi.fn() }));
 vi.mock('../../core/client.js', () => ({
   McpClientService: class {
+    options: { onClose?: (reason?: string) => void };
     connect = state.connect;
     close = vi.fn().mockResolvedValue(undefined);
     listTools = vi.fn().mockResolvedValue({ tools: [{ name: 'one' }] });
     getInfo = vi.fn().mockReturnValue({ protocolVersion: '2026-07-28' });
-    constructor() { state.instances.push(this); }
+    isClosed = vi.fn(() => false);
+    constructor(options: { onClose?: (reason?: string) => void } = {}) {
+      this.options = options;
+      state.instances.push(this);
+    }
   },
 }));
 vi.mock('../../core/config.js', () => ({ configManager: { getServer: vi.fn(), listServers: vi.fn() } }));
@@ -128,5 +133,49 @@ describe('connection ownership, failures and races', () => {
     await pool.initializeAll();
     expect(state.connect).not.toHaveBeenCalled();
     expect(pool.getInitStatus()).toEqual({ initializing: false, initialized: true });
+  });
+  it('evicts a client when onClose fires and reconnects on the next getClient', async () => {
+    const first = await pool.getClient('server');
+    state.instances[0].options.onClose?.('ReadBuffer exceeded maximum size');
+    expect(await pool.getActiveConnectionDetails()).toEqual([
+      expect.objectContaining({ name: 'server', status: 'error', error: 'ReadBuffer exceeded maximum size' }),
+    ]);
+
+    const second = await pool.getClient('server');
+    expect(second).not.toBe(first);
+    expect(await pool.getActiveConnectionDetails()).toEqual([
+      expect.objectContaining({ name: 'server', status: 'connected', toolsCount: 1 }),
+    ]);
+  });
+  it('does not evict a newer replacement client when a stale client triggers onClose', async () => {
+    await pool.getClient('server');
+    const stale = state.instances[0];
+    await pool.closeClient('server');
+    const fresh = await pool.getClient('server');
+
+    stale.options.onClose?.('stale disconnect');
+    expect(await pool.getClient('server')).toBe(fresh);
+    expect(await pool.getActiveConnectionDetails()).toEqual([
+      expect.objectContaining({ name: 'server', status: 'connected', toolsCount: 1 }),
+    ]);
+  });
+  it('evicts a cached client whose isClosed() returns true and reconnects', async () => {
+    const first = await pool.getClient('server');
+    state.instances[0].isClosed.mockReturnValue(true);
+
+    const second = await pool.getClient('server');
+    expect(second).not.toBe(first);
+    expect(state.connect).toHaveBeenCalledTimes(2);
+  });
+  it('rejects and does not cache a client that closed before registration', async () => {
+    state.connect.mockImplementation(async () => {
+      state.instances[0].isClosed.mockReturnValue(true);
+    });
+
+    await expect(pool.getClient('server')).rejects.toThrow('Connection closed during initialization');
+    expect(state.instances[0].close).toHaveBeenCalled();
+    expect(await pool.getActiveConnectionDetails()).toEqual([
+      expect.objectContaining({ name: 'server', status: 'error', error: 'Connection closed during initialization' }),
+    ]);
   });
 });
