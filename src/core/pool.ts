@@ -39,10 +39,23 @@ export class ConnectionPool {
       throw new Error(`Server "${serverName}" not found in config.`);
     }
     if (serverConfig.disabled) throw new Error(`Server "${serverName}" is disabled.`);
-    if (this.clients.has(serverName)) return this.clients.get(serverName)!;
+    const existing = this.clients.get(serverName);
+    if (existing) {
+      if (!existing.isClosed?.()) return existing;
+      this.clients.delete(serverName);
+    }
     if (this.pending.has(serverName)) return this.pending.get(serverName)!;
 
-    const client = new McpClientService();
+    const client = new McpClientService({
+      onClose: (reason) => {
+        if (this.clients.get(serverName) === client) {
+          this.clients.delete(serverName);
+          if (reason) {
+            this.failures.set(serverName, reason);
+          }
+        }
+      },
+    });
     this.connectingClients.set(serverName, client);
     const connecting = (async () => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -54,6 +67,7 @@ export class ConnectionPool {
           })]);
         } else await connection;
         if (this.connectingClients.get(serverName) !== client) throw new Error('Connection was reset while connecting');
+        if (client.isClosed?.()) throw new Error('Connection closed during initialization');
         this.clients.set(serverName, client);
         this.failures.delete(serverName);
         return client;
