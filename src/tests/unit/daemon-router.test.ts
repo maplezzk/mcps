@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
-import type { Server } from 'node:http';
+import { ClientRequest, type Server } from 'node:http';
 import { Command } from 'commander';
 const mocks = vi.hoisted(() => ({
   client: { listTools: vi.fn(), callTool: vi.fn(), request: vi.fn() },
@@ -49,6 +49,26 @@ describe('daemon HTTP routing and command errors', () => {
     const status = await daemonRequest('GET', '/status', undefined, port);
     expect(status).toMatchObject({ status: 'running', initialized: true, configPath: '/test-fixture/mcp.json' });
     expect(status.connections[0].protocolVersion).toBe('2026-07-28');
+  });
+  it('applies -t to one probe with two extra seconds for the daemon response', async () => {
+    const setTimeout = vi.spyOn(ClientRequest.prototype, 'setTimeout');
+    await command('daemon', 'status', '-p', String(port), '-t', '0.5');
+    expect(mocks.pool.getActiveConnectionDetails).toHaveBeenLastCalledWith(true, 500);
+    expect(setTimeout).toHaveBeenLastCalledWith(2500, expect.any(Function));
+    await command('status', '-p', String(port));
+    expect(mocks.pool.getActiveConnectionDetails).toHaveBeenLastCalledWith(true, 3000);
+    expect(setTimeout).toHaveBeenLastCalledWith(5000, expect.any(Function));
+  });
+  it.each(['0', '-1', 'NaN', 'Infinity', '2147484'])('rejects invalid status timeout %s before probing', async value => {
+    await command('status', '--port', String(port), '--timeout', value);
+    expect(process.exitCode).toBe(1);
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining('Status timeout'));
+    expect(mocks.pool.getActiveConnectionDetails).not.toHaveBeenCalled();
+  });
+  it('rejects a direct status request that would overflow the timer', async () => {
+    const response = await fetch(`http://127.0.0.1:${port}/status?timeoutMs=2147483647`);
+    expect(response.status).toBe(400);
+    expect(mocks.pool.getActiveConnectionDetails).not.toHaveBeenCalled();
   });
   it('forwards tool arguments, timeout and opaque continuation fields', async () => {
     expect(await post('/call', { server: 'server', tool: 'echo', args: { text: 'hello' }, timeout: 10, inputResponses: {}, requestState: 'opaque' })).toEqual({ result: { content: [{ type: 'text', text: 'hello' }] } });

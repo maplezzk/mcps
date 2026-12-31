@@ -9,7 +9,7 @@ import { Command } from 'commander';
 import { connectionPool } from '../core/pool.js';
 import { configManager } from '../core/config.js';
 import { daemonRequest } from '../core/daemon-client.js';
-import { DAEMON_PORT } from '../core/constants.js';
+import { DAEMON_PORT, DEFAULT_STATUS_TIMEOUT_MS } from '../core/constants.js';
 
 const pkg = createRequire(import.meta.url)('../../package.json');
 const fail = (error: unknown) => {
@@ -82,9 +82,20 @@ async function startAction(options: any) {
   } catch (error) { fail(error); }
 }
 
-async function statusAction(options: any) {
+const STATUS_RESPONSE_GRACE_MS = 2000;
+const INVALID_STATUS_TIMEOUT = 'Status timeout must be positive and fit within the timer range';
+
+function validStatusTimeout(ms: number): boolean {
+  // Node.js 超出 32 位有符号整数的定时器会被重置为 1ms。
+  return Number.isInteger(ms) && ms > 0 && ms + STATUS_RESPONSE_GRACE_MS <= 2 ** 31 - 1;
+}
+
+async function statusAction(options: { port: string; timeout?: string; json?: boolean }): Promise<void> {
   try {
-    const status = await daemonRequest('GET', '/status', undefined, portNumber(options.port), 5000);
+    const timeoutMs = options.timeout === undefined ? DEFAULT_STATUS_TIMEOUT_MS : Math.round(Number(options.timeout) * 1000);
+    if (!validStatusTimeout(timeoutMs)) throw new Error(INVALID_STATUS_TIMEOUT);
+    const endpoint = options.timeout === undefined ? '/status' : `/status?timeoutMs=${timeoutMs}`;
+    const status = await daemonRequest('GET', endpoint, undefined, portNumber(options.port), timeoutMs + STATUS_RESPONSE_GRACE_MS);
     if (options.json) {
       console.log(JSON.stringify(status, null, 2));
       return;
@@ -120,6 +131,7 @@ export function registerDaemonCommand(program: Command) {
       .option('-v, --verbose', 'Show detailed logs').action(startAction);
     target.command('status').description('Inspect daemon connections and negotiated protocols')
       .option('-p, --port <number>', 'Daemon port', String(DAEMON_PORT))
+      .option('-t, --timeout <seconds>', `Per-server tool list timeout in seconds (default: ${DEFAULT_STATUS_TIMEOUT_MS / 1000})`)
       .option('-j, --json', 'Output complete status JSON').action(statusAction);
     target.command('stop').description('Stop the daemon')
       .option('-p, --port <number>', 'Daemon port', String(DAEMON_PORT)).action(stopAction);
@@ -138,9 +150,13 @@ export function startDaemon(port: number) {
       response.end(JSON.stringify(body));
     };
     try {
-      if (request.method === 'GET' && request.url === '/status') {
+      if (request.method === 'GET' && (request.url === '/status' || request.url?.startsWith('/status?'))) {
+        const query = new URL(request.url, 'http://127.0.0.1').searchParams;
+        const timeoutMs = Number(query.get('timeoutMs') ?? DEFAULT_STATUS_TIMEOUT_MS);
+        if (!validStatusTimeout(timeoutMs)) { send(400, { error: INVALID_STATUS_TIMEOUT }); return; }
         const initialization = connectionPool.getInitStatus();
-        send(200, { status: 'running', version: pkg.version, configPath: configManager.getConfigPath(), connections: await connectionPool.getActiveConnectionDetails(!initialization.initializing), ...initialization });
+        const connections = await connectionPool.getActiveConnectionDetails(!initialization.initializing, timeoutMs);
+        send(200, { status: 'running', version: pkg.version, configPath: configManager.getConfigPath(), connections, ...initialization });
         return;
       }
       if (request.method !== 'POST') { send(404, { error: 'Unknown daemon endpoint' }); return; }

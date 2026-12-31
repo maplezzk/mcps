@@ -65,6 +65,24 @@ describe('CLI to daemon to real MCP servers', () => {
       expect.objectContaining({ name: 'stdio', status: 'connected', toolsCount: 5 }),
     );
   });
+  it('allows a 6-second tool listing beyond the old 5-second CLI limit only for this status request', async () => {
+    const delayFile = path.join(directory, 'delay-list');
+    fs.writeFileSync(delayFile, '');
+    try {
+      const extended = await run('status', '--timeout', '10', '--json');
+      expect(extended.code, extended.stderr).toBe(0);
+      expect(JSON.parse(extended.stdout).connections).toContainEqual(
+        expect.objectContaining({ name: 'stdio', status: 'connected', toolsCount: 5 }),
+      );
+      const normal = await run('status', '--json');
+      expect(normal.code, normal.stderr).toBe(0);
+      expect(JSON.parse(normal.stdout).connections).toContainEqual(
+        expect.objectContaining({ name: 'stdio', status: 'timeout', toolsCount: null }),
+      );
+    } finally {
+      fs.unlinkSync(delayFile);
+    }
+  }, 20000);
   it('honors --port even when MCPS_PORT names another port', async () => {
     const result = await runCli(['status', '--port', String(port), '--json'], { ...env, MCPS_PORT: '1' });
     expect(result.code).toBe(0);

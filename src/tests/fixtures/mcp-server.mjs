@@ -56,7 +56,7 @@ function factory() {
   // Exercise actual cursor pagination, rather than returning a single in-memory list.
   server.server.setRequestHandler('tools/list', async request => {
     const delayFile = process.env.FIXTURE_DELAY_LIST;
-    if (delayFile && fs.existsSync(delayFile)) {
+    if (!request.params?.cursor && delayFile && fs.existsSync(delayFile)) {
       await new Promise(resolve => setTimeout(resolve, 6000));
     }
     const all = toolAdded ? [...definitions, { name: 'added', inputSchema: { type: 'object' } }] : definitions;
