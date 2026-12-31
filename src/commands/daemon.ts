@@ -91,7 +91,7 @@ async function statusAction(options: any) {
     }
     console.log(`Daemon is running (v${status.version})`);
     console.table(status.connections.map((connection: any) => ({
-      NAME: connection.name, STATUS: connection.status, TOOLS: connection.toolsCount,
+      NAME: connection.name, STATUS: connection.status, TOOLS: connection.toolsCount ?? '-',
       PROTOCOL: connection.protocolVersion, ERA: connection.protocolEra,
     })));
   } catch (error) { fail(error); }

@@ -17,7 +17,7 @@ describe('CLI to daemon to real MCP servers', () => {
     remote = await startFixture('http');
     env = { MCPS_CONFIG_DIR: directory, MCPS_PORT: String(port), MCPS_DAEMON_TIMEOUT: '10' };
     fs.writeFileSync(path.join(directory, 'mcp.json'), JSON.stringify({ daemonTimeout: 10000, mcpServers: {
-      stdio: { command: process.execPath, args: [fixture], cwd: directory, env: { FIXTURE_EMPTY: '' } },
+      stdio: { command: process.execPath, args: [fixture], cwd: directory, env: { FIXTURE_EMPTY: '', FIXTURE_DELAY_LIST: path.join(directory, 'delay-list') } },
       legacy: { command: process.execPath, args: [fixture, 'stdio', 'legacy'] },
       remote: { url: remote.url, type: 'http' },
     } }));
@@ -49,6 +49,21 @@ describe('CLI to daemon to real MCP servers', () => {
     ]));
     const discover = await run('discover', 'remote');
     expect(JSON.parse(discover.stdout)).toMatchObject({ protocolEra: 'modern', protocolVersion: '2026-07-28' });
+  });
+  it('isolates a slow tool listing immediately after update and probes it again on the next status', async () => {
+    expect((await run('update')).code).toBe(0);
+    const delayFile = path.join(directory, 'delay-list');
+    fs.writeFileSync(delayFile, '');
+    const status = await run('status', '--json').finally(() => fs.unlinkSync(delayFile));
+    expect(status.code, status.stderr).toBe(0);
+    expect(JSON.parse(status.stdout).connections).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'stdio', status: 'timeout', toolsCount: null }),
+      expect.objectContaining({ name: 'legacy', status: 'connected', toolsCount: 2 }),
+    ]));
+    const next = await run('status', '--json');
+    expect(JSON.parse(next.stdout).connections).toContainEqual(
+      expect.objectContaining({ name: 'stdio', status: 'connected', toolsCount: 5 }),
+    );
   });
   it('honors --port even when MCPS_PORT names another port', async () => {
     const result = await runCli(['status', '--port', String(port), '--json'], { ...env, MCPS_PORT: '1' });

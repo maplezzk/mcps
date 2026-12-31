@@ -1,7 +1,7 @@
 import {
   Client, ClientCredentialsProvider, SSEClientTransport, StreamableHTTPClientTransport,
   type CallToolRequestParams, type CompleteRequestParams, type GetPromptRequestParams,
-  type InputResponses, type RequestOptions,
+  type CacheableRequestOptions, type InputResponses, type ListToolsResult, type RequestOptions,
 } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { createRequire } from 'node:module';
@@ -158,8 +158,8 @@ export class McpClientService {
     };
   }
 
-  async listTools() {
-    return this.connected().listTools();
+  async listTools(options?: CacheableRequestOptions): Promise<ListToolsResult> {
+    return this.connected().listTools(undefined, options);
   }
 
   async callTool(toolName: string, args: Record<string, unknown>, timeout?: number, continuation: Continuation = {}) {

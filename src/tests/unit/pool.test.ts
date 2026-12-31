@@ -36,6 +36,44 @@ describe('connection ownership, failures and races', () => {
     expect(state.connect).toHaveBeenCalledTimes(1);
     expect(await pool.getActiveConnectionDetails()).toEqual([expect.objectContaining({ name: 'server', toolsCount: 1, protocolVersion: '2026-07-28' })]);
   });
+  it('bounds concurrent live status probes and retries timed-out servers on the next check', async () => {
+    await Promise.all(['fast', 'slow', 'stuck', 'broken'].map(name => pool.getClient(name)));
+    const [, slow, stuck, broken] = state.instances;
+    for (const client of [slow, stuck]) client.listTools.mockImplementationOnce(() => new Promise(() => {}));
+    broken.listTools.mockRejectedValueOnce(new Error('unavailable'));
+
+    vi.useFakeTimers();
+    try {
+      const check = pool.getActiveConnectionDetails();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(slow.listTools.mock.calls[0][0]).toMatchObject({ cacheMode: 'bypass', signal: { aborted: true } });
+      expect(stuck.listTools.mock.calls[0][0].signal.aborted).toBe(true);
+      expect(await check).toEqual([
+        expect.objectContaining({ name: 'fast', status: 'connected', toolsCount: 1 }),
+        expect.objectContaining({ name: 'slow', status: 'timeout', toolsCount: null }),
+        expect.objectContaining({ name: 'stuck', status: 'timeout', toolsCount: null }),
+        expect.objectContaining({ name: 'broken', status: 'error', toolsCount: null }),
+      ]);
+      expect((await pool.getActiveConnectionDetails()).every(row => row.toolsCount === 1)).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('reports a server disconnecting during a probe once without losing other results', async () => {
+    await pool.getClient('closing');
+    await pool.getClient('healthy');
+    const [closing] = state.instances;
+    closing.listTools.mockImplementationOnce(async () => {
+      closing.options.onClose('disconnected');
+      closing.getInfo.mockImplementation(() => { throw new Error('Client not connected'); });
+      throw new Error('connection closed');
+    });
+    expect(await pool.getActiveConnectionDetails()).toEqual([
+      expect.objectContaining({ name: 'closing', status: 'error', toolsCount: null }),
+      expect.objectContaining({ name: 'healthy', status: 'connected', toolsCount: 1 }),
+    ]);
+  });
   it('closes a timed-out connection and reports its failure', async () => {
     state.connect.mockImplementation(() => new Promise(() => {}));
     await expect(pool.getClient('server', { timeoutMs: 10 })).rejects.toThrow('Connection timeout');

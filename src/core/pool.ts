@@ -2,6 +2,36 @@ import { McpClientService } from './client.js';
 import { configManager } from './config.js';
 import { DEFAULT_CONNECTION_TIMEOUT_MS, DEFAULT_INIT_CONCURRENCY } from './constants.js';
 
+const STATUS_PROBE_TIMEOUT_MS = 3000;
+
+async function probeTools(client: McpClientService): Promise<{
+  status: 'connected' | 'timeout' | 'error';
+  toolsCount: number | null;
+}> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    // 所有分页共用一次探测时限；即使传输层未及时取消，也不能阻塞其他服务的状态。
+    const deadline = new Promise<null>(resolve => {
+      timer = setTimeout(() => {
+        resolve(null);
+        controller.abort();
+      }, STATUS_PROBE_TIMEOUT_MS);
+    });
+    const result = await Promise.race([
+      client.listTools({ cacheMode: 'bypass', signal: controller.signal }),
+      deadline,
+    ]);
+    return result === null
+      ? { status: 'timeout', toolsCount: null }
+      : { status: 'connected', toolsCount: result.tools.length };
+  } catch {
+    return { status: 'error', toolsCount: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function parsePositiveIntEnv(raw: string | undefined, fallback: number): number {
   if (!raw) return fallback;
   const parsed = Number(raw);
@@ -224,29 +254,20 @@ export class ConnectionPool {
   }
 
   async getActiveConnectionDetails(includeTools = true) {
-    const active = await Promise.all(
-      [...this.clients.entries()].map(async ([name, client]) => {
-        let toolsCount = null;
-        let status = 'connected';
-
-        if (includeTools) {
-          try {
-            const result = await client.listTools();
-            toolsCount = result.tools.length;
-          } catch {
-            status = 'error';
-          }
-        }
-
-        return { name, toolsCount, status, ...client.getInfo() };
-      }),
-    );
     const failed = [...this.failures.entries()].map(([name, error]) => ({
       name,
       toolsCount: null,
       status: 'error',
       error,
     }));
+    const active = await Promise.all(
+      [...this.clients.entries()].map(async ([name, client]) => {
+        // 探测期间连接可能关闭，在等待前读取连接信息。
+        const info = client.getInfo();
+        const probe = includeTools ? await probeTools(client) : { status: 'connected', toolsCount: null };
+        return { name, ...info, ...probe };
+      }),
+    );
     return [...active, ...failed];
   }
 }

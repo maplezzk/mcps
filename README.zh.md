@@ -349,7 +349,7 @@ mcps call my-server createUser --json params.json
 ### 守护进程
 - `mcps start [-v]` - 启动守护进程（`-v` 显示详细日志）
 - `mcps stop` - 停止守护进程
-- `mcps status` - 查看守护进程状态
+- `mcps status` - 查看守护进程状态。初始化完成后并发实时查询工具列表，每个服务最多等待 3 秒。超时显示 `timeout`，查询失败显示 `error`，均不影响其他服务。
 - `mcps restart [server]` - 重启守护进程或特定服务
 
 ### 工具交互

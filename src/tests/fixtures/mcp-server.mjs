@@ -55,6 +55,10 @@ function factory() {
   });
   // Exercise actual cursor pagination, rather than returning a single in-memory list.
   server.server.setRequestHandler('tools/list', async request => {
+    const delayFile = process.env.FIXTURE_DELAY_LIST;
+    if (delayFile && fs.existsSync(delayFile)) {
+      await new Promise(resolve => setTimeout(resolve, 6000));
+    }
     const all = toolAdded ? [...definitions, { name: 'added', inputSchema: { type: 'object' } }] : definitions;
     return request.params?.cursor ? { tools: all.slice(2) } : { tools: all.slice(0, 2), nextCursor: 'page-2' };
   });

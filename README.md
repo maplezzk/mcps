@@ -348,7 +348,7 @@ Use `mcps config path` and `mcps config validate` to inspect configuration. Root
 ### Daemon
 - `mcps start [-v]` - Start daemon (`-v` for detailed logging)
 - `mcps stop` - Stop daemon
-- `mcps status` - Check daemon status
+- `mcps status` - Check daemon status. After initialization, tool lists are queried live in parallel with a 3-second limit per server. A slow or failing server shows `timeout` or `error` without hiding other results.
 - `mcps restart [server]` - Restart daemon or specific server
 
 ### Tool Interaction
