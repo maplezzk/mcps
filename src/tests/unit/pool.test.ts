@@ -45,8 +45,11 @@ describe('connection ownership, failures and races', () => {
     vi.useFakeTimers();
     try {
       const check = pool.getActiveConnectionDetails();
-      await vi.advanceTimersByTimeAsync(3000);
-      expect(slow.listTools.mock.calls[0][0]).toMatchObject({ cacheMode: 'bypass', signal: { aborted: true } });
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(slow.listTools.mock.calls[0][0].signal.aborted).toBe(false);
+      expect(stuck.listTools.mock.calls[0][0].signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(slow.listTools.mock.calls[0][0]).toMatchObject({ cacheMode: 'refresh', signal: { aborted: true } });
       expect(stuck.listTools.mock.calls[0][0].signal.aborted).toBe(true);
       expect(await check).toEqual([
         expect.objectContaining({ name: 'fast', status: 'connected', toolsCount: 1 }),
@@ -54,7 +57,9 @@ describe('connection ownership, failures and races', () => {
         expect.objectContaining({ name: 'stuck', status: 'timeout', toolsCount: null }),
         expect.objectContaining({ name: 'broken', status: 'error', toolsCount: null }),
       ]);
-      expect((await pool.getActiveConnectionDetails()).every(row => row.toolsCount === 1)).toBe(true);
+      expect(await pool.getActiveConnectionDetails()).toEqual(
+        ['fast', 'slow', 'stuck', 'broken'].map(name => expect.objectContaining({ name, status: 'connected', toolsCount: 1 })),
+      );
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();

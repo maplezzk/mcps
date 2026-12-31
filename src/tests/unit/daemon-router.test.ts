@@ -7,7 +7,10 @@ const mocks = vi.hoisted(() => ({
   client: { listTools: vi.fn(), callTool: vi.fn(), request: vi.fn() },
   pool: { initializeAll: vi.fn(), getInitStatus: vi.fn(), getActiveConnectionDetails: vi.fn(), getClient: vi.fn(), closeClient: vi.fn(), closeAll: vi.fn() },
 }));
-vi.mock('../../core/pool.js', () => ({ connectionPool: mocks.pool }));
+vi.mock('../../core/pool.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../core/pool.js')>(),
+  connectionPool: mocks.pool,
+}));
 vi.mock('../../core/config.js', () => ({ configManager: { getConfigPath: () => '/test-fixture/mcp.json', validateConfig: vi.fn(), getDaemonTimeout: () => 1000 } }));
 import { startDaemon, registerDaemonCommand } from '../../commands/daemon.js';
 import { daemonRequest } from '../../core/daemon-client.js';
@@ -72,6 +75,7 @@ describe('daemon HTTP routing and command errors', () => {
   });
   it('forwards tool arguments, timeout and opaque continuation fields', async () => {
     expect(await post('/call', { server: 'server', tool: 'echo', args: { text: 'hello' }, timeout: 10, inputResponses: {}, requestState: 'opaque' })).toEqual({ result: { content: [{ type: 'text', text: 'hello' }] } });
+    expect(mocks.client.listTools).toHaveBeenCalledWith(expect.objectContaining({ cacheMode: 'use', timeout: 3000 }));
     expect(mocks.client.callTool).toHaveBeenCalledWith('echo', { text: 'hello' }, 10, { inputResponses: {}, requestState: 'opaque' });
   });
   it('uses fresh SDK tools rather than a separate stale pool cache', async () => {
@@ -102,6 +106,23 @@ describe('daemon HTTP routing and command errors', () => {
     await command('status', '--port', String(port), '--json');
     expect(JSON.parse(vi.mocked(console.log).mock.calls[0][0]).status).toBe('running');
     await command('start', '--port', String(port));
+    expect(console.log).toHaveBeenCalledWith(expect.stringContaining('already running'));
+    expect(mocks.pool.getActiveConnectionDetails).toHaveBeenLastCalledWith(false, 3000);
+  });
+  it('recognizes a running pre-upgrade daemon that only accepts the bare status path', async () => {
+    const paths: string[] = [];
+    server.removeAllListeners('request');
+    server.on('request', (request, response) => {
+      paths.push(request.url ?? '');
+      if (request.url === '/status') {
+        response.end(JSON.stringify({ status: 'running', configPath: '/test-fixture/mcp.json' }));
+      } else {
+        response.writeHead(404);
+        response.end(JSON.stringify({ error: 'Unknown daemon endpoint' }));
+      }
+    });
+    await command('start', '--port', String(port));
+    expect(paths).toEqual(['/status?tools=false', '/status']);
     expect(console.log).toHaveBeenCalledWith(expect.stringContaining('already running'));
   });
   it('exercises legacy aliases and returns failure for an invalid port', async () => {

@@ -6,9 +6,9 @@ import path from 'node:path';
 import os from 'node:os';
 import { createRequire } from 'node:module';
 import { Command } from 'commander';
-import { connectionPool } from '../core/pool.js';
+import { connectionPool, probeTools } from '../core/pool.js';
 import { configManager } from '../core/config.js';
-import { daemonRequest } from '../core/daemon-client.js';
+import { daemonReadiness, daemonRequest } from '../core/daemon-client.js';
 import { DAEMON_PORT, DEFAULT_STATUS_TIMEOUT_MS } from '../core/constants.js';
 
 const pkg = createRequire(import.meta.url)('../../package.json');
@@ -38,7 +38,7 @@ async function startAction(options: any) {
     const timeout = options.timeout === undefined ? configManager.getDaemonTimeout() : Number(options.timeout) * 1000;
     if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('Startup timeout must be positive');
     if (!await portAvailable(port)) {
-      const status = await daemonRequest('GET', '/status', undefined, port, 2000);
+      const status = await daemonReadiness(port, 2000);
       if (status.status !== 'running' || status.configPath !== configManager.getConfigPath()) throw new Error(`Port ${port} belongs to another service or configuration`);
       console.log(`Daemon is already running on port ${port}.`);
       return;
@@ -69,7 +69,7 @@ async function startAction(options: any) {
     while (Date.now() - started < timeout) {
       if (childError) throw childError;
       try {
-        const status = await daemonRequest('GET', '/status', undefined, port, 1000);
+        const status = await daemonReadiness(port, 1000);
         if (status.initialized && status.configPath === configManager.getConfigPath()) {
           console.log(`Daemon started successfully on port ${port}.`);
           console.log(`Logs: ${stdoutLog}, ${stderrLog}`);
@@ -155,7 +155,8 @@ export function startDaemon(port: number) {
         const timeoutMs = Number(query.get('timeoutMs') ?? DEFAULT_STATUS_TIMEOUT_MS);
         if (!validStatusTimeout(timeoutMs)) { send(400, { error: INVALID_STATUS_TIMEOUT }); return; }
         const initialization = connectionPool.getInitStatus();
-        const connections = await connectionPool.getActiveConnectionDetails(!initialization.initializing, timeoutMs);
+        const includeTools = !initialization.initializing && query.get('tools') !== 'false';
+        const connections = await connectionPool.getActiveConnectionDetails(includeTools, timeoutMs);
         send(200, { status: 'running', version: pkg.version, configPath: configManager.getConfigPath(), connections, ...initialization });
         return;
       }
@@ -189,6 +190,8 @@ export function startDaemon(port: number) {
         send(200, await client.listTools());
       } else if (request.url === '/call') {
         if (typeof body.tool !== 'string' || !body.tool) { send(400, { error: 'Tool name is required' }); return; }
+        // SDK 从工具定义中读取 outputSchema。只探测目标服务，列表不可用时仍允许直接调用。
+        await probeTools(client, DEFAULT_STATUS_TIMEOUT_MS, 'use');
         const result = await client.callTool(body.tool, body.args ?? {}, body.timeout, { inputResponses: body.inputResponses, requestState: body.requestState });
         send(200, { result });
       } else {

@@ -2,7 +2,7 @@ import { McpClientService } from './client.js';
 import { configManager } from './config.js';
 import { DEFAULT_CONNECTION_TIMEOUT_MS, DEFAULT_INIT_CONCURRENCY, DEFAULT_STATUS_TIMEOUT_MS } from './constants.js';
 
-async function probeTools(client: McpClientService, timeoutMs: number): Promise<{
+export async function probeTools(client: McpClientService, timeoutMs: number, cacheMode: 'refresh' | 'use'): Promise<{
   status: 'connected' | 'timeout' | 'error';
   toolsCount: number | null;
 }> {
@@ -17,7 +17,7 @@ async function probeTools(client: McpClientService, timeoutMs: number): Promise<
       }, timeoutMs);
     });
     const result = await Promise.race([
-      client.listTools({ cacheMode: 'bypass', signal: controller.signal, timeout: timeoutMs }),
+      client.listTools({ cacheMode, signal: controller.signal, timeout: timeoutMs }),
       deadline,
     ]);
     return result === null
@@ -262,7 +262,7 @@ export class ConnectionPool {
       [...this.clients.entries()].map(async ([name, client]) => {
         // 探测期间连接可能关闭，在等待前读取连接信息。
         const info = client.getInfo();
-        const probe = includeTools ? await probeTools(client, timeoutMs) : { status: 'connected', toolsCount: null };
+        const probe = includeTools ? await probeTools(client, timeoutMs, 'refresh') : { status: 'connected', toolsCount: null };
         return { name, ...info, ...probe };
       }),
     );

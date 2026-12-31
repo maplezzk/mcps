@@ -16,6 +16,10 @@ const definitions = [
   { name: 'add_tool', inputSchema: { type: 'object' } },
 ];
 
+if (process.env.FIXTURE_INVALID_OUTPUT) {
+  definitions[0].outputSchema = { type: 'object', properties: { text: { type: 'number' } } };
+}
+
 function factory() {
   const server = new McpServer({ name: 'mcps-protocol-fixture', version: '1.0.0' }, {
     requestState: { verify: value => {
@@ -55,8 +59,16 @@ function factory() {
   });
   // Exercise actual cursor pagination, rather than returning a single in-memory list.
   server.server.setRequestHandler('tools/list', async request => {
+    const isInitialList = !request.params?.cursor;
+    const mode = process.env.FIXTURE_LIST_MODE;
+    if (mode === 'error') throw new Error('Tool listing unavailable');
+    if (isInitialList && mode === 'slow-ttl') {
+      fs.appendFileSync(process.env.FIXTURE_LIST_LOG, 'list\n');
+      await new Promise(resolve => setTimeout(resolve, 2500));
+      return { tools: definitions, ttlMs: 60000 };
+    }
     const delayFile = process.env.FIXTURE_DELAY_LIST;
-    if (!request.params?.cursor && delayFile && fs.existsSync(delayFile)) {
+    if (isInitialList && delayFile && fs.existsSync(delayFile)) {
       await new Promise(resolve => setTimeout(resolve, 6000));
     }
     const all = toolAdded ? [...definitions, { name: 'added', inputSchema: { type: 'object' } }] : definitions;

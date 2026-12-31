@@ -29,10 +29,24 @@ export async function daemonRequest(method: string, endpoint: string, body?: unk
   });
 }
 
+export async function daemonReadiness(port: number, timeout: number): Promise<{
+  status: string;
+  configPath: string;
+  initialized: boolean;
+}> {
+  try {
+    return await daemonRequest('GET', '/status?tools=false', undefined, port, timeout);
+  } catch (error) {
+    // 升级 CLI 时旧 daemon 仍可能运行，仅在旧路由不识别查询参数时回退。
+    if (!(error instanceof Error) || error.message !== 'Unknown daemon endpoint') throw error;
+    return daemonRequest('GET', '/status', undefined, port, timeout);
+  }
+}
+
 export class DaemonClient {
   static async isRunning(): Promise<boolean> {
     try {
-      const status = await daemonRequest('GET', '/status', undefined, DAEMON_PORT, 2000);
+      const status = await daemonReadiness(DAEMON_PORT, 2000);
       return status.status === 'running' && status.configPath === configManager.getConfigPath();
     } catch { return false; }
   }
@@ -46,7 +60,7 @@ export class DaemonClient {
     const started = Date.now();
     while (Date.now() - started < timeout) {
       try {
-        const status = await daemonRequest('GET', '/status', undefined, DAEMON_PORT, 1000);
+        const status = await daemonReadiness(DAEMON_PORT, 1000);
         if (status.configPath !== configManager.getConfigPath()) throw new Error('This daemon port belongs to a different configuration. Choose a different MCPS_PORT.');
         if (status.status === 'running' && status.initialized) return;
       } catch (error) {
