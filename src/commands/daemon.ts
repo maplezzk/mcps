@@ -8,8 +8,8 @@ import { createRequire } from 'node:module';
 import { Command } from 'commander';
 import { connectionPool, probeTools } from '../core/pool.js';
 import { configManager } from '../core/config.js';
-import { daemonReadiness, daemonRequest } from '../core/daemon-client.js';
-import { DAEMON_PORT, DEFAULT_STATUS_TIMEOUT_MS } from '../core/constants.js';
+import { daemonReadiness, daemonRequest, daemonStatus } from '../core/daemon-client.js';
+import { DAEMON_PORT, DEFAULT_STATUS_TIMEOUT_MS, schemaListTimeout } from '../core/constants.js';
 
 const pkg = createRequire(import.meta.url)('../../package.json');
 const fail = (error: unknown) => {
@@ -94,8 +94,9 @@ async function statusAction(options: { port: string; timeout?: string; json?: bo
   try {
     const timeoutMs = options.timeout === undefined ? DEFAULT_STATUS_TIMEOUT_MS : Math.round(Number(options.timeout) * 1000);
     if (!validStatusTimeout(timeoutMs)) throw new Error(INVALID_STATUS_TIMEOUT);
-    const endpoint = options.timeout === undefined ? '/status' : `/status?timeoutMs=${timeoutMs}`;
-    const status = await daemonRequest('GET', endpoint, undefined, portNumber(options.port), timeoutMs + STATUS_RESPONSE_GRACE_MS);
+    const query = options.timeout === undefined ? '' : `?timeoutMs=${timeoutMs}`;
+    const { body: status, legacy } = await daemonStatus(query, portNumber(options.port), timeoutMs + STATUS_RESPONSE_GRACE_MS);
+    if (legacy) console.error('The running daemon is an older version and ignores --timeout. Run `mcps stop` and `mcps start` to upgrade it.');
     if (options.json) {
       console.log(JSON.stringify(status, null, 2));
       return;
@@ -191,7 +192,8 @@ export function startDaemon(port: number) {
       } else if (request.url === '/call') {
         if (typeof body.tool !== 'string' || !body.tool) { send(400, { error: 'Tool name is required' }); return; }
         // SDK 从工具定义中读取 outputSchema。只探测目标服务，列表不可用时仍允许直接调用。
-        await probeTools(client, DEFAULT_STATUS_TIMEOUT_MS, 'use');
+        const definitions = await probeTools(client, schemaListTimeout(body.timeout), 'use');
+        if (definitions.status !== 'connected') console.error(`[Daemon] Tool list ${definitions.status} for "${body.server}"; calling "${body.tool}" without refreshed output schema.`);
         const result = await client.callTool(body.tool, body.args ?? {}, body.timeout, { inputResponses: body.inputResponses, requestState: body.requestState });
         send(200, { result });
       } else {

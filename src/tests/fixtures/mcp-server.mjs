@@ -64,7 +64,7 @@ function factory() {
     if (mode === 'error') throw new Error('Tool listing unavailable');
     if (isInitialList && mode === 'slow-ttl') {
       fs.appendFileSync(process.env.FIXTURE_LIST_LOG, 'list\n');
-      await new Promise(resolve => setTimeout(resolve, 2500));
+      await new Promise(resolve => setTimeout(resolve, Number(process.env.FIXTURE_LIST_DELAY_MS ?? 2500)));
       return { tools: definitions, ttlMs: 60000 };
     }
     const delayFile = process.env.FIXTURE_DELAY_LIST;

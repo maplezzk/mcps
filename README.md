@@ -348,7 +348,7 @@ Use `mcps config path` and `mcps config validate` to inspect configuration. Root
 ### Daemon
 - `mcps start [-v]` - Start daemon (`-v` for detailed logging)
 - `mcps stop` - Stop daemon
-- `mcps status [-t, --timeout <seconds>]` - Query tool lists live in parallel after initialization. The default is 3 seconds per server. Use `mcps status --timeout 10` or `mcps status -t 10` to change it for one request. Slow or failing servers show `timeout` or `error` without hiding other results.
+- `mcps status [-t, --timeout <seconds>]` - Query tool lists live in parallel after initialization. The default is 3 seconds per server. Use `mcps status --timeout 10` or `mcps status -t 10` to change it for one request. Slow or failing servers show `timeout` or `error` without hiding other results. A daemon started by an older version ignores `--timeout` until it is restarted.
 - `mcps restart [server]` - Restart daemon or specific server
 
 ### Tool Interaction
@@ -356,7 +356,7 @@ Use `mcps config path` and `mcps config validate` to inspect configuration. Root
   - `-s, --simple`: Show only tool names
   - `-j, --json`: Output raw JSON (for debugging)
   - `-t, --tool`: Filter tools by name (can be used multiple times)
-- `mcps call <server> <tool> [args...]` - Call a tool
+- `mcps call <server> <tool> [args...]` - Call a tool. Before the call, the target's tool definitions are read for output validation, waiting at most the smaller of `--timeout` and 60 seconds.
 
 ## Performance
 

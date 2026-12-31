@@ -75,7 +75,7 @@ describe('daemon HTTP routing and command errors', () => {
   });
   it('forwards tool arguments, timeout and opaque continuation fields', async () => {
     expect(await post('/call', { server: 'server', tool: 'echo', args: { text: 'hello' }, timeout: 10, inputResponses: {}, requestState: 'opaque' })).toEqual({ result: { content: [{ type: 'text', text: 'hello' }] } });
-    expect(mocks.client.listTools).toHaveBeenCalledWith(expect.objectContaining({ cacheMode: 'use', timeout: 3000 }));
+    expect(mocks.client.listTools).toHaveBeenCalledWith(expect.objectContaining({ cacheMode: 'use', timeout: 10 }));
     expect(mocks.client.callTool).toHaveBeenCalledWith('echo', { text: 'hello' }, 10, { inputResponses: {}, requestState: 'opaque' });
   });
   it('uses fresh SDK tools rather than a separate stale pool cache', async () => {
