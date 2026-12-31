@@ -349,7 +349,7 @@ mcps call my-server createUser --json params.json
 ### 守护进程
 - `mcps start [-v]` - 启动守护进程（`-v` 显示详细日志）
 - `mcps stop` - 停止守护进程
-- `mcps status` - 查看守护进程状态
+- `mcps status [-t, --timeout <seconds>]` - 初始化完成后并发实时查询工具列表，每个服务默认最多等待 3 秒。`mcps status --timeout 10`（简写 `mcps status -t 10`）仅将本次查询改为 10 秒。超时显示 `timeout`，查询失败显示 `error`，均不影响其他服务。旧版本启动的 daemon 在重启前会忽略 `--timeout`。
 - `mcps restart [server]` - 重启守护进程或特定服务
 
 ### 工具交互
@@ -357,7 +357,7 @@ mcps call my-server createUser --json params.json
   - `-s, --simple`: 只显示工具名称
   - `-j, --json`: 输出原始 JSON（用于调试）
   - `-t, --tool`: 按名称筛选工具（可重复使用）
-- `mcps call <server> <tool> [args...]` - 调用工具
+- `mcps call <server> <tool> [args...]` - 调用工具。调用前读取目标服务的工具定义用于输出校验，最多等待 `--timeout` 与 60 秒中的较小值。
 
 ## 性能优化
 

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import http from 'node:http';
-import { DAEMON_PORT } from './constants.js';
+import { DAEMON_PORT, DEFAULT_CALL_TIMEOUT_MS, schemaListTimeout } from './constants.js';
 import { configManager } from './config.js';
 import { type Continuation, type ProtocolOperation } from './client.js';
 
@@ -29,10 +29,28 @@ export async function daemonRequest(method: string, endpoint: string, body?: unk
   });
 }
 
+/** 升级 CLI 后旧版本 daemon 可能仍在运行，它只认识不带参数的 /status。 */
+export async function daemonStatus(query: string, port: number, timeout: number): Promise<{ body: any; legacy: boolean }> {
+  try {
+    return { body: await daemonRequest('GET', `/status${query}`, undefined, port, timeout), legacy: false };
+  } catch (error) {
+    if (!query || !(error instanceof Error) || error.message !== 'Unknown daemon endpoint') throw error;
+    return { body: await daemonRequest('GET', '/status', undefined, port, timeout), legacy: true };
+  }
+}
+
+export async function daemonReadiness(port: number, timeout: number): Promise<{
+  status: string;
+  configPath: string;
+  initialized: boolean;
+}> {
+  return (await daemonStatus('?tools=false', port, timeout)).body;
+}
+
 export class DaemonClient {
   static async isRunning(): Promise<boolean> {
     try {
-      const status = await daemonRequest('GET', '/status', undefined, DAEMON_PORT, 2000);
+      const status = await daemonReadiness(DAEMON_PORT, 2000);
       return status.status === 'running' && status.configPath === configManager.getConfigPath();
     } catch { return false; }
   }
@@ -46,7 +64,7 @@ export class DaemonClient {
     const started = Date.now();
     while (Date.now() - started < timeout) {
       try {
-        const status = await daemonRequest('GET', '/status', undefined, DAEMON_PORT, 1000);
+        const status = await daemonReadiness(DAEMON_PORT, 1000);
         if (status.configPath !== configManager.getConfigPath()) throw new Error('This daemon port belongs to a different configuration. Choose a different MCPS_PORT.');
         if (status.status === 'running' && status.initialized) return;
       } catch (error) {
@@ -62,7 +80,9 @@ export class DaemonClient {
   }
 
   static async executeTool(server: string, tool: string, args: any, timeout?: number, continuation: Continuation = {}) {
-    const response = await daemonRequest('POST', '/call', { server, tool, args, timeout, ...continuation }, DAEMON_PORT, (timeout ?? 300000) + 5000);
+    const callTimeout = timeout ?? DEFAULT_CALL_TIMEOUT_MS;
+    // daemon 先读工具定义再执行工具。客户端须覆盖两段时间，避免工具已执行而 CLI 报超时。
+    const response = await daemonRequest('POST', '/call', { server, tool, args, timeout, ...continuation }, DAEMON_PORT, schemaListTimeout(callTimeout) + callTimeout + 5000);
     return response.result;
   }
 
