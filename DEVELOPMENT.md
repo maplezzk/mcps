@@ -349,6 +349,7 @@ gh pr create --title "feat: xxx" --body "..."
 - 当 PR 合并到 `main` 分支时
 - 如果版本号发生变化
 - GitHub Actions 自动发布到 npm
+- 来自 fork 的 PR 合并后无法发布：GitHub 只给该次运行只读权限，`npm publish --provenance` 会因缺少 `id-token` 失败。维护者需在本仓库分支另开 PR 并合并，触发发布
 
 ### 3. 版本号规则
 
